@@ -1,153 +1,189 @@
-# Plasma
+# Classic Plasma Effect in C
 
-Old-school demoscene plasma effect with ANSI color, in C.
+A real-time demoscene plasma effect — four sine waves summed per pixel produce a never-repeating, organically shifting colour field. Rendered at true colour per pixel via SDL2 with a smooth cosine RGB palette.
 
-A small, self-contained demo written in **pure C** — no external libraries,
-just the standard library and POSIX. Part of the [Corg-Labs](https://github.com/Corg-Labs)
-collection of single-file C programs.
+No textures, no lookup tables — just analytic trigonometric expressions evaluated fresh every frame.
 
 ---
 
-## How It Works
+# Features
 
-1. A sum of sine waves is evaluated per cell each frame
-2. A radial sine adds the classic rolling-blob look
-3. The value is mapped into the 216-color ANSI cube
-4. Animating the time term scrolls the whole field
+- Four-wave plasma formula: vertical, horizontal, diagonal, and radial sine terms
+- Incommensurable frequencies for non-repeating animation
+- Per-pixel evaluation at 960 × 640 resolution
+- True 24‑bit color via SDL2 framebuffer
+- Cosine RGB palette for smooth, continuous colour cycling
+- Animated time offset for fluid motion
+- Keyboard and Ctrl-C quit handling
+- Written entirely in C
 
 ---
 
-# Tutorial
+# How It Works
 
-This tutorial walks through every stage of the plasma effect — from terminal
-setup to color mapping — using the actual code in `plasma.c`.
+For each of the 614,400 pixels in the window, four sine terms are summed: horizontal stripes (`sin(x·0.02 + t)`), vertical stripes (`sin(y·0.03 + t·1.3)`), a diagonal ripple (`sin((x+y)·0.015 + t·0.7)`), and a radial blob (`sin(√(r²)·0.03 − t)`). The sum ranges from −4 to +4, normalised to [0, 1], and fed into a three-phase cosine palette that produces the flowing colour.
 
-## 1. Terminal Setup and Signal Handling
+---
 
-Before drawing anything, the program configures the terminal and registers a
-clean-exit handler so **Ctrl-C** restores the cursor instead of leaving the
-screen dirty.
+# Tutorial / Rendering Pipeline
+
+## 1. The Plasma Formula
+
+The heart of the effect is a per-pixel scalar computed from four sine waves:
 
 ```c
-static volatile int running = 1;
-static void stop(int s){ (void)s; running = 0; }
-
-int main(void){
-    signal(SIGINT, stop);
-    printf("\033[2J\033[?25l");   /* clear screen, hide cursor */
+double v = sin(x * 0.02 + t)
+         + sin(y * 0.03 + t * 1.3)
+         + sin((x + y) * 0.015 + t * 0.7)
+         + sin(sqrt((x - W/2)² + (y - H/2)²) * 0.03 - t);
 ```
 
-`\033[2J` erases the display; `\033[?25l` hides the cursor so it does not
-flicker during animation. When `running` drops to 0 the main loop exits and the
-cleanup sequence (`\033[0m\033[?25h\033[2J\033[H`) resets colours, shows the
-cursor, and clears the screen.
+| Term | Pattern          | Speed | Description                    |
+|------|------------------|-------|--------------------------------|
+| 1    | Vertical stripes | 1×    | `sin(x·0.02 + t)`             |
+| 2    | Horizontal bands | 1.3×  | `sin(y·0.03 + t·1.3)`         |
+| 3    | Diagonal ripples | 0.7×  | `sin((x+y)·0.015 + t·0.7)`    |
+| 4    | Radial blob      | 1×    | `sin(√(r²)·0.03 − t)` (inward)|
 
-## 2. The Grid Dimensions
+Each term has a different spatial frequency and temporal phase, so their sum never repeats. The radial term adds a central swirling focal point.
 
-The canvas is fixed at compile time with two `#define` constants:
+---
+
+## 2. Normalisation
+
+The sum of four sine waves ranges from −4 to +4. It is mapped to [0, 1] for palette lookup:
 
 ```c
-#define W 80
-#define H 40
+float p = (float)((v + 4.0) / 8.0);
 ```
 
-Every frame, a nested loop iterates over all `W × H = 3200` cells. Keeping the
-dimensions as named constants makes it trivial to resize the effect for a
-different terminal without touching the math.
+---
 
-## 3. The Four-Sine Plasma Formula
+## 3. Cosine RGB Palette
 
-The heart of the effect is a scalar value `v` computed for each cell `(x, y)`
-at time `t`:
+The normalised scalar drives a three-phase cosine palette for smooth colour cycling:
 
 ```c
-double v = sin(x*0.2 + t)
-         + sin(y*0.3 + t*1.3)
-         + sin((x+y)*0.15 + t*0.7)
-         + sin(sqrt((double)((x-W/2)*(x-W/2)+(y-H/2)*(y-H/2)))*0.3 - t);
+static void cosine_palette(float t, float *r, float *g, float *b)
+{
+    *r = 0.5f + 0.5f * cosf(6.28318f * (t + 0.00f));
+    *g = 0.5f + 0.5f * cosf(6.28318f * (t + 0.33f));
+    *b = 0.5f + 0.5f * cosf(6.28318f * (t + 0.66f));
+}
 ```
 
-Each term contributes a different visual layer:
+Each channel is a cosine wave phase-shifted by 120° (one third of the colour wheel). As `p` varies from 0 to 1, the output cycles through red → green → blue → red, producing a flowing rainbow-like spectrum.
 
-| Term | Pattern | Animation speed |
-|------|---------|-----------------|
-| `sin(x*0.2 + t)` | Vertical stripes | 1× |
-| `sin(y*0.3 + t*1.3)` | Horizontal stripes | 1.3× |
-| `sin((x+y)*0.15 + t*0.7)` | Diagonal ripple | 0.7× |
-| `sin(sqrt(…)*0.3 - t)` | Radial blob from centre | 1× (inward) |
+---
 
-Adding four sine waves with incommensurable frequencies produces the
-never-repeating, organically shifting colour field that is the signature
-look of demoscene plasma.
+## 4. Per-Pixel Rendering
 
-## 4. Mapping the Value to an ANSI 256-Color Index
-
-`v` is the sum of four `sin` calls, so it ranges from −4 to +4. The next line
-rescales that interval onto the 216-color 6×6×6 cube (indices 16–231) of the
-xterm 256-color palette:
+The formula is evaluated once per pixel in a nested loop. The result is written directly into the SDL2 framebuffer:
 
 ```c
-int c = (int)((v + 4) / 8 * 215) + 16;  /* 16..231 color cube */
+for (int y = 0; y < WIN_H; y++) {
+    Uint32 *row = &pixels[y * pitch];
+    for (int x = 0; x < WIN_W; x++) {
+        /* compute v, normalise to p, palette to r,g,b */
+        row[x] = SDL_MapRGB(fmt,
+            (Uint8)(r * 255),
+            (Uint8)(g * 255),
+            (Uint8)(b * 255));
+    }
+}
 ```
 
-Step by step:
+At 960 × 640 this evaluates 614,400 pixels per frame. With four `sinf` calls, one `sqrtf`, and one `SDL_MapRGB` per pixel, the frame rate is typically 25–30 fps on modern hardware.
 
-- `v + 4` shifts the range from `[-4, 4]` to `[0, 8]`
-- `/ 8` normalises to `[0, 1]`
-- `* 215` scales to `[0, 215]` (the 216 cube has 215 steps between first and last)
-- `+ 16` offsets to the cube's base index
+---
 
-The result is always an integer in `[16, 231]`, covering the full color cube
-without touching the 16 basic colors (0–15) or the greyscale ramp (232–255).
+## 5. Animation
 
-## 5. Rendering a Cell with ANSI Background Color
-
-Each cell is rendered as a single space character with its background color set
-via the `48;5;n` SGR sequence:
+The time variable `t` increments by 0.15 each frame, shifting all four sine terms and producing continuous fluid motion:
 
 ```c
-printf("\033[48;5;%dm ", c);
-```
-
-`\033[48;5;<n>m` selects xterm color `n` as the background; the trailing space
-is the visible "pixel". After every row the color is reset so leftover
-attributes do not bleed into the next line:
-
-```c
-printf("\033[0m\n");
-```
-
-## 6. The Animation Loop
-
-After rendering one complete frame the program advances `t` and sleeps for one
-tick:
-
-```c
-fflush(stdout);
 t += 0.15;
-usleep(50000);   /* ~20 fps */
 ```
 
-`\033[H` (emitted at the top of each loop iteration) moves the cursor back to
-the home position so the next frame overwrites the previous one in place —
-no screen clear needed, no flicker. Incrementing `t` by `0.15` each tick at
-50 ms per frame produces smooth, continuous motion at roughly 20 frames per
-second.
+A 30 fps frame cap keeps the animation smooth:
+
+```c
+Uint32 elapsed = SDL_GetTicks() - frame_start;
+if (elapsed < 33) SDL_Delay(33 - elapsed);
+```
 
 ---
 
-## Build
+# Build
 
 ```
-gcc plasma.c -o plasma -lm
+git clone <this-repo>
+cd plasma
+make
 ```
 
-## Run
+Or manually:
+
+```
+gcc plasma.c -o plasma -lm $(sdl2-config --cflags --libs)
+```
+
+**Dependencies:** SDL2 and a C compiler (`gcc`/`clang`).
+
+Install SDL2 via Homebrew:
+
+```
+brew install sdl2
+```
+
+Or apt:
+
+```
+sudo apt install libsdl2-dev
+```
+
+---
+
+# Run
 
 ```
 ./plasma
 ```
 
-## Controls
+Controls:
+- **ESC** or **Q** — quit
+- **Ctrl-C** — quit (fallback)
 
-Press **Ctrl-C** to quit.
+---
+
+# Customizing
+
+Edit constants at the top of `plasma.c`:
+
+- `WIN_W`, `WIN_H` — window resolution (higher = smoother, slower)
+- Wave frequencies (`0.02`, `0.03`, `0.015`, `0.03`) — change the pattern
+- Animation speeds (`1.3`, `0.7`) — alter temporal behaviour
+- `t` increment (`0.15`) — overall animation speed
+- Cosine palette phases — shift colour bias
+
+---
+
+# Concepts Practiced
+
+- Procedural texture generation via summed trigonometric functions
+- Incommensurable frequency mixing for non-repeating animation
+- Radial distance field for circular wave propagation
+- Cosine-based RGB palette for continuous colour cycling
+- Per-pixel framebuffer rendering
+- SDL2 surface/pixel-buffer graphics
+- Real-time animation with frame-rate capping
+
+---
+
+# Dependencies
+
+- `SDL.h` — window management and pixel buffer
+- `stdio.h` — stderr diagnostics
+- `stdlib.h` — `NULL`
+- `math.h` — `sin`, `cos`, `sqrt`, `fmod`
+- `signal.h` — `SIGINT` handler
